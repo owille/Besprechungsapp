@@ -97,7 +97,7 @@ class _MeetingHomeState extends State<MeetingHome> {
 
   Future<void> _selectFile({required bool document}) async {
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: document ? ['doc', 'docx'] : ['m4a', 'mp3', 'mp4', 'wav', 'webm', 'ogg'],
         withData: false,
