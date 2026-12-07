@@ -1,0 +1,62 @@
+name: Tests and Android debug APK
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r server/requirements.txt
+      - run: python -m pytest -q server/tests/
+  android-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate Android project
+        working-directory: mobile
+        run: flutter create --platforms=android --project-name meetingupdate_ai --org com.meetingupdate --no-pub .
+      - name: Set Android permissions (local HTTP only for debug emulator)
+        working-directory: mobile
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          main = Path('android/app/src/main/AndroidManifest.xml')
+          xml = main.read_text()
+          xml = xml.replace('<application', '<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <application', 1)
+          main.write_text(xml)
+          debug = Path('android/app/src/debug/AndroidManifest.xml')
+          xml = debug.read_text()
+          if '<application' not in xml:
+              xml = xml.replace('</manifest>', '    <application android:usesCleartextTraffic="true" />\n</manifest>', 1)
+          else:
+              xml = xml.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+          debug.write_text(xml)
+          PY
+      - name: Resolve packages
+        working-directory: mobile
+        run: flutter pub get
+      - name: Analyze Flutter
+        working-directory: mobile
+        run: flutter analyze --no-fatal-infos
+      - name: Flutter widget tests
+        working-directory: mobile
+        run: flutter test
+      - name: Build debug APK
+        working-directory: mobile
+        run: flutter build apk --debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetingUpdateAI-debug-APK
+          path: mobile/build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error
