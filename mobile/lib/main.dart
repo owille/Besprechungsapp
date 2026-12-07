@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -97,14 +97,25 @@ class _MeetingHomeState extends State<MeetingHome> {
 
   Future<void> _selectFile({required bool document}) async {
     try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: document ? ['doc', 'docx'] : ['m4a', 'mp3', 'mp4', 'wav', 'webm', 'ogg'],
-        withData: false,
-      );
-      if (result == null) return;
-      final selected = result.files.single;
-      if (selected.path == null) throw StateError('Datei ist auf diesem Gerät nicht lesbar.');
+      final selected = await openFile(acceptedTypeGroups: [
+        if (document)
+          const XTypeGroup(
+            label: 'Word-Dokumente',
+            extensions: ['doc', 'docx'],
+            uniformTypeIdentifiers: [
+              'com.microsoft.word.doc',
+              'org.openxmlformats.wordprocessingml.document',
+            ],
+          )
+        else
+          const XTypeGroup(
+            label: 'Aufnahmen',
+            extensions: ['m4a', 'mp3', 'mp4', 'wav', 'webm', 'ogg'],
+            uniformTypeIdentifiers: ['public.audio', 'public.movie'],
+          ),
+      ]);
+      if (selected == null || !mounted) return;
+      if (selected.path.isEmpty) throw StateError('Datei ist auf diesem Gerät nicht lesbar.');
       setState(() {
         if (document) {
           _documentPath = selected.path;
