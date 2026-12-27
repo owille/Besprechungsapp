@@ -1,0 +1,129 @@
+name: Emulator and simulator smoke test
+
+on:
+  push:
+    branches:
+      - ci/emulator-smoke-test
+      - 'cursor/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulator-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SMOKE_OUT: /tmp/emulator-smoke
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare disk and output
+        run: |
+          mkdir -p "$SMOKE_OUT"
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/powershell
+          df -h
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Android debug APK
+        run: |
+          set -euo pipefail
+          cd mobile
+          flutter create --platforms=android --project-name meetingupdate_ai --org com.meetingupdate --no-pub .
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text()
+          s = s.replace("<application", '<uses-permission android:name="android.permission.INTERNET"/> <uses-permission android:name="android.permission.RECORD_AUDIO"/> <application', 1)
+          p.write_text(s)
+          p = Path("android/app/src/debug/AndroidManifest.xml")
+          s = p.read_text()
+          if "<application" not in s:
+              s = s.replace("</manifest>", '    <application android:usesCleartextTraffic="true" /> </manifest>')
+          else:
+              s = s.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+          p.write_text(s)
+          PY
+          flutter pub get
+          flutter build apk --debug
+          APK="$PWD/build/app/outputs/flutter-apk/app-debug.apk"
+          test -f "$APK"
+          echo "$APK" > "$SMOKE_OUT/apk-path"
+      - name: Enable KVM and prepare smoke test
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          cat > /tmp/android-smoke.sh <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          APK=$(cat "$SMOKE_OUT/apk-path")
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          PACKAGE=$("$AAPT" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          test -n "$PACKAGE" || { echo "::error::Cannot determine package"; exit 1; }
+          echo "Package: $PACKAGE"
+          status=0
+          adb logcat -c || true
+          if ! adb install -r "$APK"; then
+            echo "::error::Installation failed"
+            status=1
+          else
+            launch=$(adb shell monkey -p "$PACKAGE" -c android.intent.category.LAUNCHER 1 2>&1)
+            rc=$?
+            echo "$launch"
+            if [ "$rc" -ne 0 ] || echo "$launch" | grep -Eq 'No activities found|monkey aborted'; then
+              echo "::error::Launch failed"
+              status=1
+            fi
+            sleep 10
+          fi
+          adb exec-out screencap -p > "$SMOKE_OUT/android_screen.png" || status=1
+          adb logcat -d -v threadtime > "$SMOKE_OUT/android-logcat.txt" || status=1
+          if ! adb shell pidof "$PACKAGE"; then
+            echo "::error::$PACKAGE is not running"
+            status=1
+          fi
+          if grep -E 'FATAL EXCEPTION|Fatal signal|EXCEPTION CAUGHT BY|Unhandled Exception| [EF] flutter| [EF] AndroidRuntime' "$SMOKE_OUT/android-logcat.txt"; then
+            echo "::error::Crash or app exception in logcat"
+            status=1
+          fi
+          if [ "$status" -ne 0 ]; then tail -n 120 "$SMOKE_OUT/android-logcat.txt"; fi
+          exit "$status"
+          SCRIPT
+      - name: Android emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none
+          script: bash /tmp/android-smoke.sh
+      - name: Upload Android results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke
+          path: /tmp/emulator-smoke/
+          if-no-files-found: ignore
+          retention-days: 3
+
